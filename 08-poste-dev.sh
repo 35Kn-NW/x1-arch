@@ -26,6 +26,15 @@ PB="$OB/themes/default/polybar"
 APPS="$HOME/.local/share/applications"
 FONDS="$HOME/.local/share/fonds"
 mkdir -p "$APPS" "$FONDS" "$HOME/.local/bin"
+# Nom du poste : /etc/hostname (dans le chroot d'installation, « hostname » renverrait celui de l'ISO)
+HOTE="$(cat /etc/hostname 2>/dev/null || hostname)"
+# Active une unité systemd utilisateur ; sans session (chroot), crée le lien à la main
+unite_user() {  # unite_user <unité> <cible.wants>
+  systemctl --user enable --now "$1" 2>/dev/null && return 0
+  local src; src=$(ls "$HOME/.config/systemd/user/$1" "/usr/lib/systemd/user/$1" 2>/dev/null | head -1)
+  [[ -n $src ]] || { echo "!! $1 introuvable"; return 0; }
+  mkdir -p "$HOME/.config/systemd/user/$2"; ln -sf "$src" "$HOME/.config/systemd/user/$2/$1"
+}
 
 etape() { echo; echo "=== $* ==="; }
 
@@ -50,7 +59,7 @@ if ! sudo pacman -S --needed --noconfirm "${PAQUETS[@]}"; then
     sudo pacman -S --needed --noconfirm "$p" || echo "!! $p non installé"
   done
 fi
-LANG=fr_FR.UTF-8 xdg-user-dirs-update
+LANG=fr_FR.UTF-8 xdg-user-dirs-update || true
 
 # -----------------------------------------------------------------------------
 etape "2/9 Applications Flatpak (isolées du système)"
@@ -300,7 +309,13 @@ USB_EXCLUDE_BTUSB=1
 EOF
 sudo systemctl enable --now tlp.service
 sudo systemctl mask systemd-rfkill.service systemd-rfkill.socket
-sudo tlp start >/dev/null || true
+sudo tlp start >/dev/null 2>&1 || true
+# Mode voyage/bureau (clic sur la batterie dans polybar) sans mot de passe :
+# seules ces deux commandes exactes sont autorisées.
+printf '# Bascule bureau/voyage de la limite de charge (ob-batterie-mode) sans mot de passe\n%s ALL=(root) NOPASSWD: /usr/bin/tlp setcharge BAT0, /usr/bin/tlp fullcharge BAT0\n' "$USER" \
+  | sudo tee /etc/sudoers.d/batterie-mode >/dev/null
+sudo chmod 440 /etc/sudoers.d/batterie-mode
+sudo visudo -cf /etc/sudoers.d/batterie-mode >/dev/null || sudo rm -f /etc/sudoers.d/batterie-mode
 else
   echo "Pas de batterie détectée (PC fixe) : TLP non configuré."
 fi
@@ -338,11 +353,15 @@ git config --global user.email "$GIT_MAIL"
 git config --global init.defaultBranch main
 git config --global pull.rebase true
 git config --global core.editor nano
-CLE="$HOME/.ssh/id_ed25519_$(hostname | tr 'A-Z' 'a-z')"
+CLE="$HOME/.ssh/id_ed25519_$(tr 'A-Z' 'a-z' <<<"$HOTE")"
 mkdir -p -m 700 "$HOME/.ssh"
 if [[ ! -f "$CLE" ]]; then
-  echo ">>> Création de la clé SSH. Choisis une PHRASE DE PASSE (elle protège la clé si le disque est lu)."
-  ssh-keygen -t ed25519 -a 100 -C "$USER@$(hostname) $(date +%F)" -f "$CLE"
+  if [[ -n ${SSH_PHRASE+x} ]]; then   # fournie par l'installateur (questions posées au début)
+    ssh-keygen -q -t ed25519 -a 100 -C "$USER@$HOTE $(date +%F)" -f "$CLE" -N "$SSH_PHRASE"
+  else
+    echo ">>> Création de la clé SSH. Choisis une PHRASE DE PASSE (elle protège la clé si le disque est lu)."
+    ssh-keygen -t ed25519 -a 100 -C "$USER@$HOTE $(date +%F)" -f "$CLE"
+  fi
 fi
 # Commits signés avec la même clé SSH
 git config --global gpg.format ssh
@@ -353,7 +372,7 @@ echo "$GIT_MAIL $(cat "$CLE.pub")" > "$HOME/.ssh/allowed_signers"
 git config --global gpg.ssh.allowedSignersFile "$HOME/.ssh/allowed_signers"
 if [[ ! -f "$HOME/.ssh/config" ]]; then
   cat > "$HOME/.ssh/config" <<EOF
-# ~/.ssh/config — poste de dev $(hostname)
+# ~/.ssh/config — poste de dev $HOTE
 # Pas d'IdentityFile ni de StrictHostKeyChecking ici : la PREMIÈRE valeur lue l'emporte,
 # elle écraserait les réglages stricts des blocs de serveurs spécifiques (clés d'hôte épinglées).
 Host *
@@ -367,7 +386,7 @@ fi
 # (pam_gnome_keyring de lightdm) ; cocher « déverrouiller automatiquement » à la première utilisation d'une clé
 # évite toute phrase ensuite (ne pas le cocher pour une clé d'administration sensible).
 systemctl --user disable --now ssh-agent.socket ssh-agent.service 2>/dev/null || true
-systemctl --user enable --now gcr-ssh-agent.socket
+unite_user gcr-ssh-agent.socket sockets.target.wants
 cat > "$HOME/.xprofile" <<'EOF'
 # Session graphique (lu par lightdm avant Openbox) : agent SSH du trousseau GNOME pour tout ce qui démarre ici,
 # y compris les terminaux lancés au démarrage (gcr-ssh-agent ; trousseau déverrouillé par pam_gnome_keyring).

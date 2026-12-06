@@ -39,7 +39,8 @@ sauve() { [[ -f "$1" && ! -f "$1.avant-10" ]] && cp "$1" "$1.avant-10" || true; 
 etape "1/9 Paquets"
 # acpi : sans lui, le script de lancement de polybar remplace la batterie par un faux « NA »
 PAQUETS=(fastfetch btop iftop acpi pinta maim xclip xorg-xprop dunst python-xlib xdotool papirus-icon-theme slop ffmpeg vlc-plugin-ffmpeg nodejs rclone)
-sudo pacman -S --needed --noconfirm "${PAQUETS[@]}"
+# Déjà installés par l'installateur : pas de mot de passe demandé dans ce cas
+pacman -T "${PAQUETS[@]}" >/dev/null || sudo pacman -S --needed --noconfirm "${PAQUETS[@]}"
 
 # -----------------------------------------------------------------------------
 etape "2/9 Terminal : fastfetch + phrase de bienvenue aléatoire"
@@ -835,18 +836,20 @@ cat > "$SC/ob-batterie-mode" <<'X1EOF'
 #   mode « bureau »  : charge arrêtée à 80 % (reprise sous 75 %) — préserve la batterie
 #   mode « voyage »  : charge complète à 100 % (jusqu'au prochain retour en mode bureau
 #                      ou au prochain redémarrage)
-# Le mot de passe est demandé dans la fenêtre rofi (sudo -A).
+# Sans mot de passe grâce à /etc/sudoers.d/batterie-mode (NOPASSWD limité aux deux
+# commandes tlp ci-dessous) ; à défaut, mot de passe demandé dans rofi (sudo -A).
 F=/sys/class/power_supply/BAT0/charge_control_end_threshold
 ICON=/usr/share/icons/Papirus-Dark/48x48/status/battery-full-charging.svg
 export SUDO_ASKPASS="$HOME/.config/openbox/scripts/rofi-askpass"
 fin=$(cat "$F" 2>/dev/null || echo 80)
+tlp_root() { sudo -n /usr/bin/tlp "$@" 2>/dev/null || sudo -A /usr/bin/tlp "$@"; }
 
 if (( fin >= 95 )); then
-	sudo -A tlp setcharge BAT0 >/dev/null 2>&1 \
+	tlp_root setcharge BAT0 >/dev/null 2>&1 \
 		&& msg="Mode bureau : charge arrêtée à $(cat "$F") % (batterie préservée)" \
 		|| msg="Échec : limite de charge inchangée"
 else
-	sudo -A tlp fullcharge BAT0 >/dev/null 2>&1 \
+	tlp_root fullcharge BAT0 >/dev/null 2>&1 \
 		&& msg="Mode voyage : charge jusqu'à $(cat "$F") %\nReclique pour revenir au mode bureau." \
 		|| msg="Échec : limite de charge inchangée"
 fi
@@ -1074,6 +1077,7 @@ NET_CURRENT_DESKTOP = A("_NET_CURRENT_DESKTOP")
 NET_NUMBER_OF_DESKTOPS = A("_NET_NUMBER_OF_DESKTOPS")
 NET_WORKAREA = A("_NET_WORKAREA")
 NET_WM_DESKTOP = A("_NET_WM_DESKTOP")
+NET_ACTIVE_WINDOW = A("_NET_ACTIVE_WINDOW")
 WM_STATE = A("WM_STATE")
 NET_WM_WINDOW_OPACITY = A("_NET_WM_WINDOW_OPACITY")
 
@@ -1091,6 +1095,11 @@ ZONE_KEYS = {
     "bl": "super+ctrl+shift+b",
     "br": "super+ctrl+shift+n",
 }
+
+# Visionneuses de VM : elles capturent tout le clavier quand elles ont le focus,
+# Openbox ne voit donc plus Win+flèche -> ob-snap change de bureau à sa place.
+VM_CLASSES = {"virt-viewer", "remote-viewer", "virt-manager", "qemu", "qemu-system-x86_64",
+              "spicy", "vncviewer", "virtualbox machine", "vmware"}
 
 DEBUG = bool(os.environ.get("OB_SNAP_DEBUG"))
 
@@ -1234,6 +1243,44 @@ def carry_to_current_desktop(frame):
     dbg("carry", client.id, "to desktop", cur)
 
 
+def active_is_vm():
+    try:
+        wid = get_card(NET_ACTIVE_WINDOW)
+        if not wid:
+            return False
+        cls = local.create_resource_object("window", wid).get_wm_class() or ()
+        return any(c.lower() in VM_CLASSES for c in cls)
+    except Exception:
+        return False
+
+
+def switch_desktop_for_vm(direction):
+    """Win+flèche alors qu'une VM a le focus : si Openbox n'a pas réagi (clavier
+    capturé par la visionneuse), on passe nous-mêmes au bureau voisin (avec bouclage).
+    Référence = bureau noté à l'appui sur Win (puis après chaque flèche) : Openbox
+    peut avoir déjà changé de bureau quand XRecord nous livre la touche."""
+    base = state.get("desk_base")
+    if base is None:
+        base = get_card(NET_CURRENT_DESKTOP)
+    cur = base
+    for _ in range(15):                      # Openbox a-t-il changé de bureau ? (~150 ms)
+        cur = get_card(NET_CURRENT_DESKTOP)
+        if cur != base:
+            break
+        time.sleep(0.01)
+    if cur != base:
+        state["desk_base"] = cur
+        return
+    n = get_card(NET_NUMBER_OF_DESKTOPS) or 1
+    target = (base + direction) % n
+    ev = xevent.ClientMessage(window=root, client_type=NET_CURRENT_DESKTOP,
+                              data=(32, [target, X.CurrentTime, 0, 0, 0]))
+    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    local.flush()
+    state["desk_base"] = target
+    dbg("vm: desktop", base, "->", target)
+
+
 def on_release():
     zone = state["zone"] if state["dragging"] else None
     dbg("release dragging=", state["dragging"], "zone=", zone)
@@ -1267,10 +1314,14 @@ def handler(reply):
                 on_motion(ev.root_x, ev.root_y)
             elif ev.type == X.KeyPress:
                 if ev.detail in SUPER:
+                    if not state["super"]:
+                        state["desk_base"] = get_card(NET_CURRENT_DESKTOP)
                     state["super"] = True
                 elif state["super"] and ev.detail in (LEFT, RIGHT) and state["frame"]:
                     if state["dragging"] or window_was_dragged():
                         carry_to_current_desktop(state["frame"])
+                elif state["super"] and ev.detail in (LEFT, RIGHT) and active_is_vm():
+                    switch_desktop_for_vm(-1 if ev.detail == LEFT else 1)
             elif ev.type == X.KeyRelease and ev.detail in SUPER:
                 state["super"] = False
             elif ev.type == X.ButtonPress and ev.detail == 1:
@@ -2938,6 +2989,66 @@ window.thunar rubberband {
 X1CSS
 xfconf-query -c xsettings -p /Net/IconThemeName -s Papirus-Dark 2>/dev/null || true
 thunar -q 2>/dev/null || true
+
+# Pas de verrouillage ni de veille pendant une vidéo / musique (Plex, navigateur, VLC...) :
+# ob-anti-veille remet à zéro l'inactivité X toutes les 30 s tant qu'un son joue,
+# qu'un lecteur MPRIS est en lecture ou que la fenêtre active est en plein écran.
+cat > "$SC/ob-anti-veille" <<'X1EOF'
+#!/usr/bin/env bash
+# ob-anti-veille — empêche verrouillage, extinction d'écran et mise en veille
+# automatique tant qu'une vidéo/musique est en lecture.
+# Lecture détectée si l'un de ces cas est vrai :
+#   - un lecteur MPRIS est « Playing » (navigateurs, VLC, mpv, Spotify…)
+#   - un flux audio est actif (Plex Desktop, n'importe quelle appli qui joue du son)
+#   - la fenêtre active est en plein écran
+# Toutes les 30 s on remet à zéro le compteur d'inactivité de X (xset s reset) :
+# xss-lock (verrou à 5 min), la DPMS (écran éteint) et xfce4-power-manager
+# (veille sur inactivité) repartent de zéro. Fermer le capot met toujours en veille.
+# Démarré par ~/.config/openbox/autostart. OB_ANTI_VEILLE_DEBUG=1 pour un journal.
+set -u
+INTERVALLE=30
+
+journal() { [[ ${OB_ANTI_VEILLE_DEBUG:-0} == 1 ]] && echo "$(date +%T) $*" >&2; return 0; }
+
+mpris_en_lecture() {
+	playerctl -a status 2>/dev/null | grep -qx Playing
+}
+
+audio_en_lecture() {
+	# flux non suspendu (« Corked: no ») vers une sortie audio
+	LC_ALL=C pactl list sink-inputs 2>/dev/null | grep -q 'Corked: no'
+}
+
+plein_ecran() {
+	local id
+	id=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
+	[[ $id == 0x* && $id != 0x0 ]] || return 1
+	xprop -id "$id" _NET_WM_STATE 2>/dev/null | grep -q _NET_WM_STATE_FULLSCREEN
+}
+
+while :; do
+	if mpris_en_lecture; then raison=mpris
+	elif audio_en_lecture; then raison=audio
+	elif plein_ecran; then raison=plein-ecran
+	else raison=; fi
+	if [[ -n $raison ]]; then
+		xset s reset
+		journal "lecture ($raison) : inactivité remise à zéro"
+	fi
+	sleep "$INTERVALLE"
+done
+X1EOF
+chmod +x "$SC/ob-anti-veille"
+grep -q 'ob-anti-veille' "$OB/autostart" || \
+  sed -i 's|^run xss-lock --transfer-sleep-lock -- betterlockscreen -l dim$|&\nrun_bg ~/.config/openbox/scripts/ob-anti-veille|' "$OB/autostart"
+pgrep -f "$SC/ob-anti-veille" >/dev/null || setsid -f "$SC/ob-anti-veille" >/dev/null 2>&1
+
+# Menu d'extinction : un simple clic valide (rofi demande un double-clic par défaut)
+PM="$SC/rofi-powermenu"
+if [[ -f $PM ]] && ! grep -q 'me-accept-entry' "$PM"; then
+  sauve "$PM"
+  sed -i 's|^\t\t-theme ${RASI}$|\t\t-me-select-entry "" -me-accept-entry MousePrimary \\\n\t\t-theme ${RASI}|; s|^\t\t-theme ${CNFR}$|\t\t-me-select-entry "" -me-accept-entry MousePrimary \\\n\t\t-theme ${CNFR}|' "$PM"
+fi
 
 # -----------------------------------------------------------------------------
 etape "9/9 Application et vérifications"

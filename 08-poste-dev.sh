@@ -191,7 +191,7 @@ if [[ -d "$SCRIPT_DIR/fonds" ]]; then
   mkdir -p "$HOME/.config/nitrogen"
   printf '[xin_-1]\nfile=%s\nmode=--bg-fill\nbgcolor=#000000\n' "$FONDS/matrix-neon.png" \
     > "$HOME/.config/nitrogen/bg-saved.cfg"
-  command -v betterlockscreen &>/dev/null && betterlockscreen -u "$FONDS/verrouillage.png" &>/dev/null || true
+  command -v betterlockscreen &>/dev/null && betterlockscreen -u "$FONDS/connexion.png" &>/dev/null || true
 fi
 
 # 4c. Luminosité : le script Archcraft utilise xbacklight (absent, incompatible

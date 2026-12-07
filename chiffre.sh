@@ -232,8 +232,11 @@ sed -i 's/^#Color/Color/; s/^#ParallelDownloads.*/ParallelDownloads = 5/' /etc/p
 sed -i 's/^HOOKS=.*/HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems fsck)/' /etc/mkinitcpio.conf
 UUID=$(blkid -s UUID -o value "$LUKS")
 CMD="rd.luks.name=${UUID}=root root=/dev/mapper/root rootflags=subvol=@ rw quiet lsm=landlock,lockdown,yama,integrity,apparmor,bpf"
-# Stabilité : PSR coupé (gels complets connus sur Intel), veille s2idle sur X1 Carbon
-if (( INTEL_GPU )); then CMD+=" i915.enable_psr=0"; fi
+# Stabilité : PSR et états DC de l'affichage coupés (gels complets connus sur Intel),
+# veille s2idle sur X1 Carbon
+if (( INTEL_GPU )); then CMD+=" i915.enable_psr=0 i915.enable_dc=0"; fi
+# Rapports de plantage écrits dans la mémoire UEFI (désactivé par défaut dans le noyau Arch)
+CMD+=" efi_pstore.pstore_disable=0"
 if (( X1C )); then CMD+=" mem_sleep_default=s2idle"; fi
 echo "$CMD" > /etc/kernel/cmdline
 mkdir -p /boot/EFI/Linux
@@ -523,8 +526,8 @@ phase_session() {
   if bash ./10-personnalisation.sh; then
     rm -f .finir-session
     sed -i '/x1-arch-reprise/d' "$HOME/.config/openbox/autostart"
-    if [[ -f fonds/verrouillage.png ]] && command -v betterlockscreen >/dev/null; then
-      betterlockscreen -u fonds/verrouillage.png >/dev/null 2>&1 || true
+    if [[ -f fonds/connexion.png ]] && command -v betterlockscreen >/dev/null; then
+      betterlockscreen -u fonds/connexion.png >/dev/null 2>&1 || true
     fi
     titre "Installation terminée"
     if [[ -s $MESSAGE ]]; then echo "Sécurité : $(cat "$MESSAGE")"; echo; fi

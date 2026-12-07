@@ -92,8 +92,13 @@ for k in "logind-handle-lid-switch true" "lock-screen-suspend-hibernate false"; 
   xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/$1 -n -t bool -s $2 2>/dev/null \
     || xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/$1 -s $2
 done
-xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "betterlockscreen -l dim" 2>/dev/null \
-  || xfconf-query -c xfce4-session -p /general/LockCommand -s "betterlockscreen -l dim"
+# Écran de verrouillage = même image que l'écran de connexion (13-connexion.sh),
+# sans effet « dim » (demandé le 2026-12-07).
+xfconf-query -c xfce4-session -p /general/LockCommand -n -t string -s "betterlockscreen -l" 2>/dev/null \
+  || xfconf-query -c xfce4-session -p /general/LockCommand -s "betterlockscreen -l"
+sed -i 's|^run xss-lock --transfer-sleep-lock -- betterlockscreen -l dim$|run xss-lock --transfer-sleep-lock -- betterlockscreen -l|' "$HOME/.config/openbox/autostart"
+FOND_CNX="$(dirname "$(readlink -f "$0")")/fonds/connexion.png"
+[[ -f "$FOND_CNX" ]] && command -v betterlockscreen >/dev/null && betterlockscreen -u "$FOND_CNX" >/dev/null 2>&1 || true
 # Touches de luminosité : laissées à Openbox (ob-brightness, paliers fins). Sinon
 # xfce4-power-manager les prend aussi, par pas de 10 % (de 10 % on tombait à 0 %).
 xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/handle-brightness-keys -n -t bool -s false 2>/dev/null \
@@ -3040,7 +3045,7 @@ done
 X1EOF
 chmod +x "$SC/ob-anti-veille"
 grep -q 'ob-anti-veille' "$OB/autostart" || \
-  sed -i 's|^run xss-lock --transfer-sleep-lock -- betterlockscreen -l dim$|&\nrun_bg ~/.config/openbox/scripts/ob-anti-veille|' "$OB/autostart"
+  sed -i 's|^run xss-lock --transfer-sleep-lock -- betterlockscreen -l\( dim\)\?$|&\nrun_bg ~/.config/openbox/scripts/ob-anti-veille|' "$OB/autostart"
 pgrep -f "$SC/ob-anti-veille" >/dev/null || setsid -f "$SC/ob-anti-veille" >/dev/null 2>&1
 
 # Menu d'extinction : un simple clic valide (rofi demande un double-clic par défaut)

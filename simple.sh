@@ -215,7 +215,7 @@ sed -i 's/^#Color/Color/; s/^#ParallelDownloads.*/ParallelDownloads = 5/' /etc/p
 
 # --- GRUB (UEFI : aussi copié au chemin de secours, pour les firmwares capricieux) ----
 mkinitcpio -P
-sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet $REPRISE\"|" /etc/default/grub
+sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet efi_pstore.pstore_disable=0 $REPRISE\"|" /etc/default/grub
 sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=3/' /etc/default/grub
 if (( UEFI )); then
   grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=Arch
@@ -359,8 +359,8 @@ phase_session() {
       pkill -f 'scripts/ob-fond-anime' 2>/dev/null || true
       echo "Machine modeste (${ram} Go, $(nproc) cœurs) : fond d'écran animé désactivé."
     fi
-    if [[ -f fonds/verrouillage.png ]] && command -v betterlockscreen >/dev/null; then
-      betterlockscreen -u fonds/verrouillage.png >/dev/null 2>&1 || true
+    if [[ -f fonds/connexion.png ]] && command -v betterlockscreen >/dev/null; then
+      betterlockscreen -u fonds/connexion.png >/dev/null 2>&1 || true
     fi
     titre "Installation terminée"
     echo "Clé SSH publique à déclarer sur GitHub et serveurs :"

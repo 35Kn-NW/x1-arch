@@ -110,7 +110,7 @@ if [[ -f "$AS" ]]; then
 
 # Sécurité : verrouillage auto après 5 min d'inactivité et à la mise en veille
 xset s 300 300
-run xss-lock --transfer-sleep-lock -- betterlockscreen -l dim
+run xss-lock --transfer-sleep-lock -- betterlockscreen -l
 EOF
   fi
 fi

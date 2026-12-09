@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # simple.sh — INSTALLATION D'ARCH SANS RIEN DE BLOQUANT, EN UNE SEULE COMMANDE
-#             SCRIPT UNIQUE : bureau (05), applications (08) et personnalisation (10) inclus
+#             SCRIPT UNIQUE : bureau (05), applications (08), personnalisation (10) et écran de connexion (13) inclus
 #             (pour PC anciens ou sans TPM : ni chiffrement, ni Secure Boot, ni PIN)
 #
 # Sur l'ISO Arch officielle (BIOS « Legacy » ou UEFI), une fois connecté au réseau :
@@ -63,8 +63,16 @@ wifi_vers_networkmanager() {
 # Présence d'un périphérique PCI : pci <classe (préfixe)> <fabricant>
 pci() { local d; for d in /sys/bus/pci/devices/*; do
   [[ $(cat "$d/class") == "$1"* && $(cat "$d/vendor") == "$2" ]] && return 0; done 2>/dev/null; return 1; }
+# Présence d'un modèle précis : pci_id <fabricant> <identifiant> [identifiant...]
+pci_id() { local d v=$1; shift; for d in /sys/bus/pci/devices/*; do
+  [[ $(cat "$d/vendor") == "$v" ]] || continue
+  [[ " $* " == *" $(cat "$d/device") "* ]] && return 0; done 2>/dev/null; return 1; }
+# Carte graphique NVIDIA gérée par nvidia-open (Turing et plus récentes : identifiant >= 0x1e00)
+nvidia_recente() { local d; for d in /sys/bus/pci/devices/*; do
+  [[ $(cat "$d/class") == 0x03* && $(cat "$d/vendor") == 0x10de ]] || continue
+  (( $(cat "$d/device") >= 0x1e00 )) && return 0; done 2>/dev/null; return 1; }
 
-# Modules intégrés (05 bureau, 08 applications, 10 personnalisation) : écrits dans $1
+# Modules intégrés (05 bureau, 08 applications, 10 personnalisation, 13 écran de connexion) : écrits dans $1
 ecrire_modules() {
 cat > "$1/05-archcraft.sh" <<'__X1_FIN_DU_MODULE__'
 #!/usr/bin/env bash
@@ -107,7 +115,9 @@ GPU_VENDORS=$(for d in /sys/bus/pci/devices/*; do
   [[ $(cat "$d/class") == 0x03* ]] && cat "$d/vendor"; done 2>/dev/null | sort -u || true)
 [[ $GPU_VENDORS == *0x8086* ]] && PAQUETS+=(intel-media-driver vulkan-intel)
 [[ $GPU_VENDORS == *0x1002* ]] && PAQUETS+=(vulkan-radeon)
-[[ $GPU_VENDORS == *0x10de* ]] && echo "!! Carte NVIDIA détectée : pilote à installer à part (nvidia-open), voir README"
+if [[ $GPU_VENDORS == *0x10de* ]] && ! pacman -Q nvidia-utils &>/dev/null; then
+  echo "!! Carte NVIDIA : pilote libre nouveau utilisé ; récente (GTX 16xx/RTX) : sudo pacman -S nvidia-open-dkms"
+fi
 # Un paquet retiré des dépôts officiels ne doit pas tout bloquer : repli sur l'AUR
 if ! sudo pacman -S --needed --noconfirm "${PAQUETS[@]}"; then
   for p in "${PAQUETS[@]}"; do
@@ -1309,6 +1319,20 @@ echo "${G}Applications Flatpak…${N}"
 flatpak update -y --noninteractive 2>&1 | grep -v '^$' | tail -n 5
 flatpak uninstall --unused -y --noninteractive >/dev/null 2>&1
 
+# --- 3b. Micrologiciels (BIOS/UEFI, SSD, dock, clavier... via fwupd/LVFS) ---------
+if command -v fwupdmgr >/dev/null; then
+	echo
+	echo "${G}Micrologiciels (fwupd)…${N}"
+	fwupdmgr refresh --force >/dev/null 2>&1
+	if fwupdmgr get-updates --no-unreported-check >/dev/null 2>&1; then
+		fwupdmgr get-updates --no-unreported-check 2>/dev/null | grep -E '│|├|└' | head -n 20
+		read -rp "Installer ces micrologiciels (redémarrage parfois demandé) ? [o/N] " rep
+		[[ ${rep,,} == o* ]] && fwupdmgr update --no-unreported-check
+	else
+		echo "${V}Micrologiciels : à jour (ou matériel non géré).${N}"
+	fi
+fi
+
 # --- 4. Après-coup ----------------------------------------------------------------
 echo
 pn=$(pacdiff -o 2>/dev/null)
@@ -1591,6 +1615,37 @@ label = %output%
     s = s[:i] + new + '\n' + s[j:].lstrip('\n')
     open(p, 'w').write(s)
 X1EOF
+# Polybar sur petits écrans (1366x768, 1280x800, 1024x768...) : la barre débordait à droite
+# (menu système et réseau coupés). launch.sh lance, écran par écran, une variante compacte
+# générée à chaque démarrage à partir de config.ini :
+#   < 1600 px : sans processeur ni disque, police un cran plus petite
+#   < 1280 px : sans mémoire ni musique en plus
+python3 - "$PB/launch.sh" <<'X1PY' || echo "!! launch.sh de polybar inattendu : variante petits écrans non ajoutée"
+import sys
+p = sys.argv[1]; s = open(p).read()
+if "x1-arch-compact" in s:
+    sys.exit(0)
+old = '\tfor mon in $(polybar --list-monitors | cut -d":" -f1); do\n\t\tMONITOR=$mon polybar -q main -c "$DIR"/config.ini &\n\tdone'
+new = '''\t# x1-arch-compact : variante compacte pour les écrans étroits (< 1600 px, < 1280 px)
+\tcompact() {  # compact <niveau> : écrit config-compact<niveau>.ini à partir de config.ini
+\t\tlocal f="$DIR/config-compact$1.ini"
+\t\tsed -e '/^modules-left/s/ dot cpu//; /^modules-left/s/ dot filesystem//' \\
+\t\t    -e '/^font-0/s/size=10/size=9/; /^font-4/s/size=10/size=9/' "$DIR/config.ini" > "$f"
+\t\tif (( $1 >= 2 )); then
+\t\t\tsed -i -e '/^modules-left/s/ dot memory//' -e '/^modules-center/s/ dot-alt LD musique RD//' "$f"
+\t\tfi
+\t\techo "$f"
+\t}
+\tpolybar --list-monitors | while IFS=: read -r mon geo; do
+\t\tw=${geo%%x*}; w=${w// /}
+\t\tcfg="$DIR/config.ini"
+\t\tif (( w < 1280 )); then cfg=$(compact 2); elif (( w < 1600 )); then cfg=$(compact 1); fi
+\t\tMONITOR=$mon polybar -q main -c "$cfg" &
+\tdone'''
+if old not in s:
+    sys.exit(1)
+open(p, 'w').write(s.replace(old, new, 1))
+X1PY
 # Gardien de polybar : relance la barre si elle se bloque en lançant ses scripts
 # (défaut connu de polybar : barre figée, modules manquants, SIGTERM ignoré)
 cat > "$SC/ob-polybar-garde" <<'X1EOF'
@@ -3694,6 +3749,78 @@ echo "=== Personnalisation appliquée. Ouvre un nouveau terminal pour voir l'acc
 echo "Touche Windows : appui BREF (moins d'une demi-seconde) pour ouvrir le lanceur."
 __X1_FIN_DU_MODULE__
 chmod +x "$1/10-personnalisation.sh"
+cat > "$1/13-connexion.sh" <<'__X1_FIN_DU_MODULE__'
+#!/usr/bin/env bash
+# =============================================================================
+# 13 — Écran de connexion moderne : LightDM + Slick Greeter
+#
+#   - encadré de connexion centré, grande horloge, boutons veille / arrêt
+#   - fond dédié (fonds/connexion.png) : la chambre de Neo floutée, lueur verte
+#     d'écran cathodique, vignettage, fines lignes de balayage
+#   - thème sombre Arc-Dark, icônes Papirus-Dark, curseur Qogirr
+#   - l'ancien écran (lightdm-gtk-greeter) reste installé en secours
+#
+# Usage : bash 13-connexion.sh    (mot de passe sudo ; visible à la prochaine connexion)
+# Retour à l'ancien écran : sudo sed -i 's/^greeter-session=.*/greeter-session=lightdm-gtk-greeter/' /etc/lightdm/lightdm.conf
+# =============================================================================
+set -euo pipefail
+[[ $EUID -eq 0 ]] && SUDO="" || SUDO="sudo"
+ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+etape() { echo; echo "=== $* ==="; }
+
+etape "1/3 Slick Greeter"
+$SUDO pacman -S --needed --noconfirm lightdm-slick-greeter
+
+etape "2/3 Fond et réglages de l'écran de connexion"
+$SUDO install -Dm644 "$ICI/fonds/connexion.png" /usr/share/backgrounds/x1-arch/connexion.png
+$SUDO tee /etc/lightdm/slick-greeter.conf >/dev/null <<'EOF'
+# x1-arch — écran de connexion (Slick Greeter)
+[Greeter]
+background=/usr/share/backgrounds/x1-arch/connexion.png
+background-color=#050b08
+draw-user-backgrounds=false
+draw-grid=false
+theme-name=Arc-Dark
+icon-theme-name=Papirus-Dark
+cursor-theme-name=Qogirr
+cursor-theme-size=24
+font-name=Noto Sans 11
+xft-antialias=true
+xft-hintstyle=hintslight
+xft-rgba=rgb
+show-hostname=true
+show-power=true
+show-a11y=false
+show-keyboard=false
+show-clock=true
+show-quit=true
+clock-format=%H:%M   ·   %A %d %B
+activate-numlock=true
+enable-hidpi=auto
+EOF
+
+etape "3/3 LightDM utilise Slick Greeter"
+CONF=/etc/lightdm/lightdm.conf
+$SUDO cp -n "$CONF" "$CONF.avant-13" || true
+if grep -qE '^greeter-session=' "$CONF"; then
+  $SUDO sed -i 's/^greeter-session=.*/greeter-session=lightdm-slick-greeter/' "$CONF"
+else
+  # ajoute la clé dans la section [Seat:*]
+  $SUDO sed -i '/^\[Seat:\*\]/a greeter-session=lightdm-slick-greeter' "$CONF"
+fi
+
+echo
+ok() { if eval "$2" &>/dev/null; then echo "  [OK]  $1"; else echo "  [!!]  $1"; fi; }
+ok "Slick Greeter installé"            "pacman -Q lightdm-slick-greeter"
+ok "Session d'accueil = Slick Greeter" "grep -q '^greeter-session=lightdm-slick-greeter' $CONF"
+ok "Fond de connexion lisible"         "test -r /usr/share/backgrounds/x1-arch/connexion.png"
+ok "Écran de secours (GTK) présent"    "pacman -Q lightdm-gtk-greeter"
+echo
+echo "Le nouvel écran s'affichera à la prochaine déconnexion ou au prochain démarrage."
+echo "En cas de souci : Ctrl+Alt+F2, connexion en console, puis la commande de retour"
+echo "indiquée en tête de ce script, et « sudo systemctl restart lightdm »."
+__X1_FIN_DU_MODULE__
+chmod +x "$1/13-connexion.sh"
 }
 
 # =============================================================================
@@ -3711,10 +3838,11 @@ phase_iso() {
   ecrire_modules "$SRC"
   local BRUT="https://raw.githubusercontent.com/$DEPOT/main" f
   if [[ -f ${BASH_SOURCE[0]} ]]; then cp "${BASH_SOURCE[0]}" "$SRC/$NOM_SCRIPT"
-  else curl -fsSL "$BRUT/$NOM_SCRIPT" -o "$SRC/$NOM_SCRIPT"; fi
+  else curl -fsSL --retry 3 "$BRUT/$NOM_SCRIPT" -o "$SRC/$NOM_SCRIPT"; fi
   echo ">>> Téléchargement des fonds d'écran..."
   for f in connexion.png matrix-neon.png neo-room-full.png verrouillage.png; do
-    curl -fsSL "$BRUT/fonds/$f" -o "$SRC/fonds/$f" || { rm -f "$SRC/fonds/$f"; echo "!! fond $f non téléchargé (non bloquant)"; }
+    # Fonds indispensables (bureau, verrouillage, connexion) : 3 essais, sinon arrêt AVANT de toucher au disque
+    curl -fsSL --retry 3 --retry-delay 2 "$BRUT/fonds/$f" -o "$SRC/fonds/$f"       || { echo "!! Fond d'écran $f introuvable ($BRUT/fonds/$f) : rien n'a été modifié, relance."; exit 1; }
   done
 
   titre "Installation simple — questions (rien n'est encore modifié)"
@@ -3802,12 +3930,23 @@ phase_iso() {
   pacman -Sy --needed --noconfirm archlinux-keyring
   local paq=(base base-devel linux linux-lts linux-firmware sof-firmware btrfs-progs grub grub-btrfs inotify-tools
              networkmanager sudo inetutils git vim nano man-db man-pages bash-completion
-             zram-generator snapper snap-pac ufw pacman-contrib power-profiles-daemon
+             zram-generator snapper snap-pac ufw pacman-contrib alsa-firmware
              terminus-font reflector openssh rsync)
+  # (gestion d'énergie : TLP, installé par 08 ; power-profiles-daemon entre en conflit avec lui)
   if grep -q GenuineIntel /proc/cpuinfo; then paq+=(intel-ucode); else paq+=(amd-ucode); fi
   (( UEFI )) && paq+=(efibootmgr fwupd)
-  # Wi-Fi Broadcom des vieux portables : pilote propriétaire « wl »
-  if pci 0x0280 0x14e4; then paq+=(broadcom-wl-dkms linux-headers linux-lts-headers); fi
+  # Wi-Fi Broadcom des vieux portables : pilote propriétaire « wl », SEULEMENT pour les puces
+  # qu'il gère (BCM4311/12/13/21/22/224/225/227/228/31/42/60/52) ; les puces récentes
+  # (brcmfmac) marchent avec le noyau et « wl » les casserait.
+  if pci_id 0x14e4 0x4311 0x4312 0x4315 0x4727 0x4328 0x4329 0x432a 0x432b 0x432c 0x432d \
+                   0x4353 0x4357 0x4358 0x4359 0x4365 0x4331 0x43a0 0x43b1; then
+    paq+=(broadcom-wl-dkms linux-headers linux-lts-headers)
+  fi
+  # NVIDIA récente (Turing / GTX 16xx, RTX et plus, identifiant >= 0x1e00) : pilote officiel
+  # nvidia-open (DKMS : reconstruit à chaque mise à jour du noyau, pour les 2 noyaux).
+  # Plus ancienne : pilote libre nouveau (déjà dans mesa), rien à ajouter.
+  local NVIDIA=0
+  if nvidia_recente; then NVIDIA=1; paq+=(nvidia-open-dkms nvidia-utils nvidia-settings linux-headers linux-lts-headers); fi
   pacstrap -K /mnt "${paq[@]}"
   genfstab -U /mnt >> /mnt/etc/fstab
   sed -i 's/,subvolid=[0-9]\+//' /mnt/etc/fstab
@@ -3824,7 +3963,7 @@ phase_iso() {
   if (( hiber )); then
     reprise="resume=UUID=$(blkid -s UUID -o value "$ROOT") resume_offset=$(btrfs inspect-internal map-swapfile -r /mnt/swap/swapfile)"
   fi
-  printf 'HOTE=%q\nUTIL=%q\nUEFI=%q\nDISK=%q\nREPRISE=%q\n' "$HOTE" "$UTIL" "$UEFI" "$DISK" "$reprise" > /mnt/root/x1-vars
+  printf 'HOTE=%q\nUTIL=%q\nUEFI=%q\nDISK=%q\nREPRISE=%q\nNVIDIA=%q\n' "$HOTE" "$UTIL" "$UEFI" "$DISK" "$reprise" "$NVIDIA" > /mnt/root/x1-vars
   cat > /mnt/root/x1-chroot.sh <<'CHROOT'
 set -euo pipefail
 source /root/x1-vars
@@ -3848,6 +3987,8 @@ printf '127.0.0.1   localhost\n::1         localhost\n127.0.1.1   %s.localdomain
 sed -i 's/^#Color/Color/; s/^#ParallelDownloads.*/ParallelDownloads = 5/' /etc/pacman.conf
 
 # --- GRUB (UEFI : aussi copié au chemin de secours, pour les firmwares capricieux) ----
+# NVIDIA (nvidia-open) : sans le crochet « kms », nouveau n'entre pas dans l'initramfs
+if (( NVIDIA )); then sed -i '/^HOOKS=/s/ kms//' /etc/mkinitcpio.conf; fi
 mkinitcpio -P
 sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet efi_pstore.pstore_disable=0 $REPRISE\"|" /etc/default/grub
 sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=3/' /etc/default/grub
@@ -3876,7 +4017,7 @@ EOF
 mkdir -p /etc/NetworkManager/conf.d
 printf '[device]\nwifi.scan-rand-mac-address=yes\n[connection]\nwifi.cloned-mac-address=stable\nethernet.cloned-mac-address=stable\n' \
   > /etc/NetworkManager/conf.d/10-mac-aleatoire.conf
-systemctl enable NetworkManager systemd-timesyncd fstrim.timer power-profiles-daemon
+systemctl enable NetworkManager systemd-timesyncd fstrim.timer
 if (( UEFI )); then systemctl enable fwupd-refresh.timer; fi
 sed -i 's/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY="DROP"/; s/^DEFAULT_OUTPUT_POLICY=.*/DEFAULT_OUTPUT_POLICY="ACCEPT"/' /etc/default/ufw
 sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
@@ -3919,8 +4060,27 @@ CHROOT
   arch-chroot /mnt chown -R "$UTIL:$UTIL" "/home/$UTIL"
   comme_util() { arch-chroot /mnt sudo -u "$UTIL" -H env LANG=fr_FR.UTF-8 GIT_NOM="$GIT_NOM" GIT_MAIL="$GIT_MAIL" SSH_PHRASE="$SSH_PHRASE" "$@"; }
   comme_util bash -c 'cd ~/x1-arch && bash ./05-archcraft.sh'
+  # --- Pilotes selon le matériel de CE poste (05 a déjà mis mesa + Intel/AMD récents) ---
+  local pil=() svc=() virt
   # Vieux processeurs graphiques Intel (avant 2014) : pilote VA-API « i965 »
-  if pci 0x03 0x8086; then arch-chroot /mnt pacman -S --needed --noconfirm libva-intel-driver || true; fi
+  pci 0x03 0x8086 && pil+=(libva-intel-driver)
+  # AMD / ATI : décodage vidéo et Vulkan (mesa gère aussi les anciennes Radeon)
+  pci 0x03 0x1002 && pil+=(vulkan-radeon)
+  # NVIDIA ancienne (avant Turing) : pilote libre nouveau, avec Vulkan
+  if pci 0x03 0x10de && (( ! NVIDIA )); then pil+=(vulkan-nouveau); fi
+  # Machine virtuelle : outils invités (presse-papiers, taille d'écran auto)
+  virt=$(systemd-detect-virt 2>/dev/null || true)
+  case $virt in
+    kvm|qemu) pil+=(qemu-guest-agent spice-vdagent) ;;
+    oracle)   pil+=(virtualbox-guest-utils); svc+=(vboxservice.service) ;;
+    vmware)   pil+=(open-vm-tools gtkmm3); svc+=(vmtoolsd.service vmware-vmblock-fuse.service) ;;
+  esac
+  if (( ${#pil[@]} )); then
+    echo ">>> Pilotes de ce poste : ${pil[*]}"
+    arch-chroot /mnt pacman -S --needed --noconfirm "${pil[@]}" || echo "!! un pilote n'a pas pu être installé (non bloquant)"
+  fi
+  (( ${#svc[@]} )) && { arch-chroot /mnt systemctl enable "${svc[@]}" || true; }
+  (( NVIDIA )) && echo ">>> Carte NVIDIA récente : pilote nvidia-open installé (mis à jour avec le système)."
 
   titre "5/7 Applications, batterie, terminal, Git (08)"
   comme_util bash -c 'cd ~/x1-arch && bash ./08-poste-dev.sh'
@@ -3928,34 +4088,9 @@ CHROOT
     python-xlib xdotool papirus-icon-theme slop ffmpeg vlc-plugin-ffmpeg nodejs rclone libnotify || true
 
   titre "6/7 Écran de connexion (13)"
-  arch-chroot /mnt pacman -S --needed --noconfirm lightdm-slick-greeter || true
-  if arch-chroot /mnt pacman -Q lightdm-slick-greeter &>/dev/null; then
-    install -Dm644 "$SRC/fonds/connexion.png" /mnt/usr/share/backgrounds/x1-arch/connexion.png
-    cat > /mnt/etc/lightdm/slick-greeter.conf <<'EOF'
-[Greeter]
-background=/usr/share/backgrounds/x1-arch/connexion.png
-background-color=#050b08
-draw-user-backgrounds=false
-draw-grid=false
-theme-name=Arc-Dark
-icon-theme-name=Papirus-Dark
-cursor-theme-name=Qogirr
-cursor-theme-size=24
-font-name=Noto Sans 11
-show-hostname=true
-show-power=true
-show-a11y=false
-show-keyboard=false
-show-clock=true
-show-quit=true
-clock-format=%H:%M   ·   %A %d %B
-activate-numlock=true
-enable-hidpi=auto
-EOF
-    local LC=/mnt/etc/lightdm/lightdm.conf
-    if grep -qE '^greeter-session=' "$LC"; then sed -i 's/^greeter-session=.*/greeter-session=lightdm-slick-greeter/' "$LC"
-    else sed -i '/^\[Seat:\*\]/a greeter-session=lightdm-slick-greeter' "$LC"; fi
-  fi
+  # Même écran que le poste de référence : Slick Greeter, fond dédié, thème sombre
+  arch-chroot /mnt bash "/home/$UTIL/x1-arch/13-connexion.sh" \
+    || echo "!! Écran de connexion moderne non appliqué : l'écran LightDM classique reste actif"
 
   # ===================================================================================
   titre "7/7 Fin : 1re session graphique, nettoyage"

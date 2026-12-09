@@ -38,7 +38,9 @@ GPU_VENDORS=$(for d in /sys/bus/pci/devices/*; do
   [[ $(cat "$d/class") == 0x03* ]] && cat "$d/vendor"; done 2>/dev/null | sort -u || true)
 [[ $GPU_VENDORS == *0x8086* ]] && PAQUETS+=(intel-media-driver vulkan-intel)
 [[ $GPU_VENDORS == *0x1002* ]] && PAQUETS+=(vulkan-radeon)
-[[ $GPU_VENDORS == *0x10de* ]] && echo "!! Carte NVIDIA détectée : pilote à installer à part (nvidia-open), voir README"
+if [[ $GPU_VENDORS == *0x10de* ]] && ! pacman -Q nvidia-utils &>/dev/null; then
+  echo "!! Carte NVIDIA : pilote libre nouveau utilisé ; récente (GTX 16xx/RTX) : sudo pacman -S nvidia-open-dkms"
+fi
 # Un paquet retiré des dépôts officiels ne doit pas tout bloquer : repli sur l'AUR
 if ! sudo pacman -S --needed --noconfirm "${PAQUETS[@]}"; then
   for p in "${PAQUETS[@]}"; do

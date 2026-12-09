@@ -703,6 +703,20 @@ echo "${G}Applications Flatpak…${N}"
 flatpak update -y --noninteractive 2>&1 | grep -v '^$' | tail -n 5
 flatpak uninstall --unused -y --noninteractive >/dev/null 2>&1
 
+# --- 3b. Micrologiciels (BIOS/UEFI, SSD, dock, clavier... via fwupd/LVFS) ---------
+if command -v fwupdmgr >/dev/null; then
+	echo
+	echo "${G}Micrologiciels (fwupd)…${N}"
+	fwupdmgr refresh --force >/dev/null 2>&1
+	if fwupdmgr get-updates --no-unreported-check >/dev/null 2>&1; then
+		fwupdmgr get-updates --no-unreported-check 2>/dev/null | grep -E '│|├|└' | head -n 20
+		read -rp "Installer ces micrologiciels (redémarrage parfois demandé) ? [o/N] " rep
+		[[ ${rep,,} == o* ]] && fwupdmgr update --no-unreported-check
+	else
+		echo "${V}Micrologiciels : à jour (ou matériel non géré).${N}"
+	fi
+fi
+
 # --- 4. Après-coup ----------------------------------------------------------------
 echo
 pn=$(pacdiff -o 2>/dev/null)
@@ -985,6 +999,37 @@ label = %output%
     s = s[:i] + new + '\n' + s[j:].lstrip('\n')
     open(p, 'w').write(s)
 X1EOF
+# Polybar sur petits écrans (1366x768, 1280x800, 1024x768...) : la barre débordait à droite
+# (menu système et réseau coupés). launch.sh lance, écran par écran, une variante compacte
+# générée à chaque démarrage à partir de config.ini :
+#   < 1600 px : sans processeur ni disque, police un cran plus petite
+#   < 1280 px : sans mémoire ni musique en plus
+python3 - "$PB/launch.sh" <<'X1PY' || echo "!! launch.sh de polybar inattendu : variante petits écrans non ajoutée"
+import sys
+p = sys.argv[1]; s = open(p).read()
+if "x1-arch-compact" in s:
+    sys.exit(0)
+old = '\tfor mon in $(polybar --list-monitors | cut -d":" -f1); do\n\t\tMONITOR=$mon polybar -q main -c "$DIR"/config.ini &\n\tdone'
+new = '''\t# x1-arch-compact : variante compacte pour les écrans étroits (< 1600 px, < 1280 px)
+\tcompact() {  # compact <niveau> : écrit config-compact<niveau>.ini à partir de config.ini
+\t\tlocal f="$DIR/config-compact$1.ini"
+\t\tsed -e '/^modules-left/s/ dot cpu//; /^modules-left/s/ dot filesystem//' \\
+\t\t    -e '/^font-0/s/size=10/size=9/; /^font-4/s/size=10/size=9/' "$DIR/config.ini" > "$f"
+\t\tif (( $1 >= 2 )); then
+\t\t\tsed -i -e '/^modules-left/s/ dot memory//' -e '/^modules-center/s/ dot-alt LD musique RD//' "$f"
+\t\tfi
+\t\techo "$f"
+\t}
+\tpolybar --list-monitors | while IFS=: read -r mon geo; do
+\t\tw=${geo%%x*}; w=${w// /}
+\t\tcfg="$DIR/config.ini"
+\t\tif (( w < 1280 )); then cfg=$(compact 2); elif (( w < 1600 )); then cfg=$(compact 1); fi
+\t\tMONITOR=$mon polybar -q main -c "$cfg" &
+\tdone'''
+if old not in s:
+    sys.exit(1)
+open(p, 'w').write(s.replace(old, new, 1))
+X1PY
 # Gardien de polybar : relance la barre si elle se bloque en lançant ses scripts
 # (défaut connu de polybar : barre figée, modules manquants, SIGTERM ignoré)
 cat > "$SC/ob-polybar-garde" <<'X1EOF'

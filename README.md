@@ -38,4 +38,6 @@ bash <(curl -sL https://raw.githubusercontent.com/35Kn-NW/x1-arch/main/simple.sh
   est activé automatiquement (une notification rappelle ce qui reste à faire).
 - La **clé de récupération** s'affiche à la fin de l'installation : note-la sur papier.
 
-Carte NVIDIA récente : pilote à installer à part (`sudo pacman -S nvidia-open`).
+Pilotes : détectés et installés automatiquement par `simple.sh` (Intel ancien/récent, AMD, NVIDIA
+récente = nvidia-open, ancienne = nouveau, Wi-Fi Broadcom, outils de machine virtuelle).
+Avec `chiffre.sh`, carte NVIDIA : pilote à installer à part (`sudo pacman -S nvidia-open-dkms`).

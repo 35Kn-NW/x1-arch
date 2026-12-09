@@ -1,6 +1,8 @@
 # Arch Linux + bureau Openbox, installé en une seule commande
 
 Deux installateurs, chacun **une seule commande** tapée sur l'ISO officielle Arch.
+`simple.sh` est un **script unique et autonome** : il contient tout (système, bureau, applications,
+personnalisation) et ne télécharge à part que les fonds d'écran.
 Toutes les questions sont posées au début (disque, poste, utilisateur, mots de passe),
 ensuite tout se fait seul : système, bureau Openbox (thème Archcraft), applications,
 zsh, Git + clé SSH. Le Wi-Fi utilisé sur l'ISO est repris par le système installé.

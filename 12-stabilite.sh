@@ -7,6 +7,9 @@
 #   - i915.enable_dc=0 : interdit les états d'économie « DC » du contrôleur d'affichage
 #     Intel (Comet Lake) : gels complets et silencieux (ni trace, ni NMI watchdog)
 #     constatés le 04/12 et le 07/12/2026 sur ce X1 Carbon Gen 8 (coût : un peu de batterie)
+#   - noyau LTS démarré par défaut : les gels ont continué malgré enable_dc=0
+#     (08/12/2026, journal coupé net, pstore vide) ; le noyau principal reste
+#     disponible dans le menu de démarrage
 #   - efi_pstore.pstore_disable=0 : le noyau Arch désactive par défaut l'écriture du
 #     rapport de plantage dans la mémoire du firmware ; sans ce paramètre, pstore ne
 #     récupérait jamais rien
@@ -55,6 +58,13 @@ EOF
 $SUDO systemctl kill -s HUP systemd-logind
 cat "$CMD"
 
+# Noyau LTS par défaut (gels complets persistants sur le noyau principal, 08/12/2026)
+LOADER=/boot/loader/loader.conf
+if $SUDO test -f /boot/EFI/Linux/arch-linux-lts.efi && $SUDO test -f "$LOADER"; then
+  $SUDO sed -i 's/^default .*/default arch-linux-lts.efi/' "$LOADER"
+  $SUDO bootctl set-default arch-linux-lts.efi
+fi
+
 # -----------------------------------------------------------------------------
 etape "2/4 Plantage du noyau -> redémarrage automatique (10 s)"
 $SUDO tee /etc/sysctl.d/90-stabilite.conf >/dev/null <<'EOF'
@@ -88,6 +98,7 @@ etape "Vérifications"
 ok() { if eval "$2" &>/dev/null; then echo "  [OK]  $1"; else echo "  [!!]  $1"; fi; }
 ok "i915.enable_psr=0 dans la ligne de commande" "grep -qw i915.enable_psr=0 $CMD"
 ok "i915.enable_dc=0 (gels Comet Lake)" "grep -qw i915.enable_dc=0 $CMD"
+ok "Noyau LTS par défaut"             "$SUDO grep -qx 'default arch-linux-lts.efi' /boot/loader/loader.conf"
 ok "Rapports pstore écrits (UEFI)"     "grep -qw efi_pstore.pstore_disable=0 $CMD"
 ok "Veille s2idle (réveil au clapet)"   "grep -qw mem_sleep_default=s2idle $CMD"
 ok "10 s pour verrouiller avant veille" "grep -q 'InhibitDelayMaxSec=10' /etc/systemd/logind.conf.d/90-x1-arch.conf"
@@ -96,4 +107,4 @@ ok "NMI watchdog actif"                "[ \$(cat /proc/sys/kernel/nmi_watchdog) 
 ok "systemd-pstore activé"             "systemctl is-enabled systemd-pstore.service"
 ok "Images de démarrage signées"       "! $SUDO sbctl verify 2>&1 | grep -q '✗'"
 echo
-echo "Redémarre pour appliquer les paramètres du noyau (PSR, DC, pstore, veille s2idle)."
+echo "Redémarre pour appliquer les paramètres du noyau (PSR, DC, pstore, veille s2idle, noyau LTS)."

@@ -254,7 +254,9 @@ if [[ -f /usr/lib/fwupd/efi/fwupdx64.efi ]]; then
   grep -q '^\[uefi_capsule\]' /etc/fwupd/fwupd.conf 2>/dev/null || printf '\n[uefi_capsule]\nDisableShimForSecureBoot=true\n' >> /etc/fwupd/fwupd.conf
 fi
 bootctl install
-printf 'default arch-linux.efi\ntimeout 3\nconsole-mode max\neditor no\n' > /boot/loader/loader.conf
+# X1 Carbon : noyau LTS par défaut (gels complets du noyau principal en déc. 2026)
+DEF=arch-linux.efi; if (( X1C )); then DEF=arch-linux-lts.efi; fi
+printf 'default %s\ntimeout 3\nconsole-mode max\neditor no\n' "$DEF" > /boot/loader/loader.conf
 mkinitcpio -P      # le hook de sbctl signe les UKI produites
 sbctl sign -s /boot/EFI/systemd/systemd-bootx64.efi
 sbctl sign -s /boot/EFI/BOOT/BOOTX64.EFI

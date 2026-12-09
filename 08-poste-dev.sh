@@ -10,8 +10,8 @@
 #   - Batterie ThinkPad (TLP, seuils de charge 75-80 %), Bluetooth
 #   - Terminal : zsh + Oh My Zsh, thème pygmalion
 #   - Applications : Spotify, Signal, ZapZap (WhatsApp), Thunderbird, Evolution
-#     (Microsoft 365), Plex, Zen Browser, Pinta, suite Proton, raccourcis web
-#     Microsoft 365 / Proton, raccourci Claude
+#     (Microsoft 365), Plex, Zen Browser, Pinta, LibreOffice, suite Proton, raccourcis web
+#     Microsoft 365 / Proton
 #   - Identité Git, clé SSH du poste, signature des commits
 # =============================================================================
 set -euo pipefail
@@ -50,7 +50,7 @@ PAQUETS=(
   zsh git openssh github-cli inetutils
   # Applications natives
   flatpak signal-desktop pinta thunderbird thunderbird-i18n-fr firefox-i18n-fr
-  evolution evolution-ews
+  evolution evolution-ews libreoffice-fresh libreoffice-fresh-fr cmatrix
 )
 # power-profiles-daemon entre en conflit avec TLP
 pacman -Q power-profiles-daemon &>/dev/null && sudo pacman -Rdd --noconfirm power-profiles-daemon
@@ -86,7 +86,7 @@ for app in me.proton.Drive:drive me.proton.Calendar:calendar me.proton.Wallet:wa
 done
 
 # -----------------------------------------------------------------------------
-etape "3/9 Raccourcis : web (Microsoft 365, Proton) et Claude"
+etape "3/9 Raccourcis : web (Microsoft 365, Proton)"
 ZEN="flatpak run app.zen_browser.zen"
 webapp() {  # webapp <fichier> <Nom> <Commentaire> <URL> <icône>
   cat > "$APPS/$1.desktop" <<EOF
@@ -110,26 +110,6 @@ for w in "${PROTON_WEB[@]}"; do
   esac
 done
 
-# Claude Code : installé s'il manque, puis raccourci dans le lanceur
-if ! command -v claude &>/dev/null && [[ ! -x "$HOME/.local/bin/claude" ]]; then
-  curl -fsSL https://claude.ai/install.sh | bash || echo "!! Claude Code non installé"
-fi
-ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"; mkdir -p "$ICONS"
-cat > "$ICONS/claude-code.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#D97757"/><g stroke="#fff" stroke-width="5" stroke-linecap="round"><path d="M32 12v40M12 32h40M18 18l28 28M46 18L18 46"/></g></svg>
-EOF
-cat > "$APPS/claude-code.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Claude
-GenericName=Assistant de développement
-Comment=Ouvre Claude Code dans un terminal, dans ton dossier personnel
-Exec=alacritty --title Claude --working-directory $HOME -e /usr/bin/zsh -lic "claude; exec zsh"
-Icon=claude-code
-Terminal=false
-Categories=Development;Utility;
-Keywords=claude;ia;ai;assistant;
-EOF
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" &>/dev/null || true
 update-desktop-database "$APPS" &>/dev/null || true
 

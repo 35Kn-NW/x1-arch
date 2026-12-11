@@ -106,7 +106,7 @@ xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/handle-brightness-ke
 
 # -----------------------------------------------------------------------------
 etape "4/9 Scripts : capture vers Pinta, notification de lancement"
-mkdir -p "$SC"
+mkdir -p "$SC" "$HOME/.config/systemd/user"
 cat > "$SC/ob-screenshot-edit" <<'EOF'
 #!/usr/bin/env bash
 # Capture d'une zone sélectionnée à la souris, copie dans le presse-papier,
@@ -999,6 +999,54 @@ label = %output%
     s = s[:i] + new + '\n' + s[j:].lstrip('\n')
     open(p, 'w').write(s)
 X1EOF
+# Écrans haute densité (ex. 2880x1800 en 14") : sans réglage, X reste à 96 dpi et
+# la barre, les menus et le texte sont minuscules. ob-dpi calcule la densité réelle
+# (pixels / millimètres annoncés par l'écran) et règle Xft.dpi + xsettings au début
+# de la session ; launch.sh de polybar s'en sert écran par écran.
+cat > "$SC/ob-dpi" <<'X1EOF'
+#!/usr/bin/env bash
+# ob-dpi — densité d'affichage (x1-arch)
+#   ob-dpi <écran>      affiche le dpi conseillé pour cet écran : 96, 144 ou 192
+#   ob-dpi --appliquer  règle Xft.dpi, xsettings (GTK) et la taille du curseur d'après
+#                       l'écran interne (sinon le principal) ; rien à faire à 96 dpi.
+# Forcer une valeur pour tous les écrans : echo 120 > ~/.config/ob-dpi
+FORCE="$HOME/.config/ob-dpi"
+dpi_ecran() {
+	if [[ -s $FORCE ]]; then tr -dc 0-9 < "$FORCE"; return; fi
+	xrandr --query | awk -v m="$1" '$1 == m && $2 == "connected" {
+		px = 0
+		for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+\+/) { split($i, g, "x"); px = g[1] }
+		mm = $(NF-2); sub("mm", "", mm)
+		if (px > 0 && mm + 0 > 0) { d = px * 25.4 / mm; print (d >= 210 ? 192 : (d >= 170 ? 144 : 96)) }
+		exit }'
+}
+if [[ ${1:-} != --appliquer ]]; then
+	d=$(dpi_ecran "${1:?usage : ob-dpi <écran> | --appliquer}")
+	echo "${d:-96}"; exit 0
+fi
+ecrans=$(xrandr --query | awk '$2 == "connected"')
+out=$(awk '$1 ~ /^(eDP|LVDS|DSI)/ {print $1; exit}' <<<"$ecrans")
+[[ -n $out ]] || out=$(awk '$3 == "primary" {print $1; exit}' <<<"$ecrans")
+[[ -n $out ]] || out=$(awk 'NR == 1 {print $1}' <<<"$ecrans")
+d=$(dpi_ecran "$out"); [[ $d =~ ^[0-9]+$ ]] || d=96
+(( d == 96 )) && [[ ! -s $FORCE ]] && exit 0
+cur=$(( 24 * d / 96 ))
+printf 'Xft.dpi: %s\nXcursor.size: %s\n' "$d" "$cur" | xrdb -merge
+xfconf-query -c xsettings -p /Xft/DPI -n -t int -s "$d" 2>/dev/null
+xfconf-query -c xsettings -p /Gtk/CursorThemeSize -n -t int -s "$cur" 2>/dev/null
+openbox --reconfigure 2>/dev/null
+exit 0
+X1EOF
+chmod +x "$SC/ob-dpi"
+# Au début de la session, avant le fond d'écran, la barre et les applis
+if ! grep -q 'scripts/ob-dpi' "$AS"; then
+  if grep -q '^# Restore wallpaper$' "$AS"; then
+    sed -i 's|^# Restore wallpaper$|# Densité d'"'"'affichage (écrans haute résolution), avant la barre et les applis\n~/.config/openbox/scripts/ob-dpi --appliquer\n\n&|' "$AS"
+  else
+    sed -i '0,/^run_bg ~\/.config\/openbox\/themes\/launch-bar.sh$/s||~/.config/openbox/scripts/ob-dpi --appliquer\n&|' "$AS"
+  fi
+fi
+"$SC/ob-dpi" --appliquer || true
 # Polybar sur petits écrans (1366x768, 1280x800, 1024x768...) : la barre débordait à droite
 # (menu système et réseau coupés). launch.sh lance, écran par écran, une variante compacte
 # générée à chaque démarrage à partir de config.ini :
@@ -1020,10 +1068,52 @@ new = '''\t# x1-arch-compact : variante compacte pour les écrans étroits (< 16
 \t\tfi
 \t\techo "$f"
 \t}
+\t# x1-arch-dpi : écran haute densité -> barre et polices agrandies (dpi de ob-dpi)
+\techelle() {  # echelle <config> <dpi> <écran> : copie de la config mise à l'échelle
+\t\tlocal f="$DIR/config-dpi-$3.ini"
+\t\tsed -e "/^\\[bar\\/main\\]/a dpi = $2" -e "/^height = /s/=.*/= $(( 26 * $2 / 96 ))/" "$1" > "$f"
+\t\techo "$f"
+\t}
 \tpolybar --list-monitors | while IFS=: read -r mon geo; do
+\t\tw=${geo%%x*}; w=${w// /}
+\t\tdpi=$("$HOME/.config/openbox/scripts/ob-dpi" "$mon" 2>/dev/null) || dpi=96
+\t\t[[ $dpi =~ ^[0-9]+$ ]] || dpi=96
+\t\tw=$(( w * 96 / dpi ))
+\t\tcfg="$DIR/config.ini"
+\t\tif (( w < 1280 )); then cfg=$(compact 2); elif (( w < 1600 )); then cfg=$(compact 1); fi
+\t\tif (( dpi != 96 )); then cfg=$(echelle "$cfg" "$dpi" "$mon"); fi
+\t\tMONITOR=$mon polybar -q main -c "$cfg" &
+\tdone'''
+if old not in s:
+    sys.exit(1)
+open(p, 'w').write(s.replace(old, new, 1))
+X1PY
+# Mise à niveau d'un launch.sh déjà modifié par une version précédente (sans dpi)
+python3 - "$PB/launch.sh" <<'X1PY' || echo "!! launch.sh de polybar inattendu : mise à l'échelle HiDPI non ajoutée"
+import sys
+p = sys.argv[1]; s = open(p).read()
+if "x1-arch-dpi" in s:
+    sys.exit(0)
+old = '''\tpolybar --list-monitors | while IFS=: read -r mon geo; do
 \t\tw=${geo%%x*}; w=${w// /}
 \t\tcfg="$DIR/config.ini"
 \t\tif (( w < 1280 )); then cfg=$(compact 2); elif (( w < 1600 )); then cfg=$(compact 1); fi
+\t\tMONITOR=$mon polybar -q main -c "$cfg" &
+\tdone'''
+new = '''\t# x1-arch-dpi : écran haute densité -> barre et polices agrandies (dpi de ob-dpi)
+\techelle() {  # echelle <config> <dpi> <écran> : copie de la config mise à l'échelle
+\t\tlocal f="$DIR/config-dpi-$3.ini"
+\t\tsed -e "/^\\[bar\\/main\\]/a dpi = $2" -e "/^height = /s/=.*/= $(( 26 * $2 / 96 ))/" "$1" > "$f"
+\t\techo "$f"
+\t}
+\tpolybar --list-monitors | while IFS=: read -r mon geo; do
+\t\tw=${geo%%x*}; w=${w// /}
+\t\tdpi=$("$HOME/.config/openbox/scripts/ob-dpi" "$mon" 2>/dev/null) || dpi=96
+\t\t[[ $dpi =~ ^[0-9]+$ ]] || dpi=96
+\t\tw=$(( w * 96 / dpi ))
+\t\tcfg="$DIR/config.ini"
+\t\tif (( w < 1280 )); then cfg=$(compact 2); elif (( w < 1600 )); then cfg=$(compact 1); fi
+\t\tif (( dpi != 96 )); then cfg=$(echelle "$cfg" "$dpi" "$mon"); fi
 \t\tMONITOR=$mon polybar -q main -c "$cfg" &
 \tdone'''
 if old not in s:
@@ -3119,10 +3209,11 @@ ok "GTK sombre (Arc-Dark)"               "[ \"\$(xfconf-query -c xsettings -p /N
 ok "Plank désactivé"                     "! grep -q '^run plank' '$AS'"
 ok "Pas de faux « NA » dans la barre"    "! grep -q btna '$PB/config.ini'"
 ok "Polybar lancé"                       "pgrep -x polybar"
+ok "Densité d'affichage (ob-dpi) au démarrage" "grep -q scripts/ob-dpi '$AS' && test -x '$SC/ob-dpi'"
 ok "Snap au glisser (ob-snap) lancé"     "pgrep -f scripts/ob-snap"
 ok "Win+Gauche/Droite = bureau"          "grep -q W-C-S-Left '$RC'"
 ok "Alt+Tab -> ob-alttab"               "grep -q 'ob-alttab next' '$RC'"
-ok "Proton Drive monté"                 "mountpoint -q $HOME/ProtonDrive"
+ok "Proton Drive (monté, ou compte pas encore configuré)" "mountpoint -q $HOME/ProtonDrive || ! rclone listremotes | grep -qx proton:"
 ok "Contrôle quotidien des mises à jour"  "systemctl --user is-enabled ob-maj-verif.timer"
 ok "Flatpak mis à jour automatiquement"  "systemctl --user is-enabled flatpak-maj.timer"
 ok "Gardien de polybar actif"            "systemctl --user is-enabled polybar-garde.timer"
